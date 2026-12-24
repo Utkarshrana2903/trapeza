@@ -9,7 +9,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.v1.api_keys import router as api_keys_router
 from app.api.v1.auth import router as auth_router
+from app.api.v1.ledger import router as ledger_router
 from app.api.v1.merchants import router as merchants_router
+from app.api.v1.payments import router as payments_router
+from app.api.v1.refunds import router as refunds_router
+from app.api.v1.transfers import router as transfers_router
 from app.core.config import settings
 from app.core.database import admin_engine, engine, get_db
 from app.core.redis import redis_client
@@ -25,7 +29,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title=f"{settings.app_name} API",
-    version="0.1.0",
+    version="0.2.0",
     description="Multi-Tenant Payment Gateway, Immutable Double-Entry Ledger & Webhook Platform",
     lifespan=lifespan,
 )
@@ -40,11 +44,22 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=[
+        "X-RateLimit-Limit",
+        "X-RateLimit-Remaining",
+        "X-RateLimit-Reset",
+        "X-Idempotency-Replayed",
+        "X-Circuit-Breaker",
+    ],
 )
 
 app.include_router(auth_router, prefix="/api/v1")
 app.include_router(merchants_router, prefix="/api/v1")
 app.include_router(api_keys_router, prefix="/api/v1")
+app.include_router(payments_router, prefix="/api/v1")
+app.include_router(refunds_router, prefix="/api/v1")
+app.include_router(transfers_router, prefix="/api/v1")
+app.include_router(ledger_router, prefix="/api/v1")
 
 
 @app.get("/health", tags=["Health"])
@@ -55,6 +70,7 @@ async def health_check(db: Annotated[AsyncSession, Depends(get_db)]) -> dict[str
     return {
         "status": "ok",
         "service": settings.app_name,
+        "version": "0.2.0",
         "postgres": "connected",
         "db_role": db_user,
         "redis": "connected" if pong else "error",
