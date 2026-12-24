@@ -1,0 +1,54 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: trapeza-postgres
+    environment:
+      POSTGRES_USER: trapeza_admin
+      POSTGRES_PASSWORD: trapeza_admin_password
+      POSTGRES_DB: trapeza
+    ports:
+      - "5435:5432"
+    volumes:
+      - trapeza_postgres_data:/var/lib/postgresql/data
+      - ./backend/db/init-roles.sql:/docker-entrypoint-initdb.d/01-init-roles.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U trapeza_admin -d trapeza"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: trapeza-redis
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6381:6379"
+    volumes:
+      - trapeza_redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: trapeza-api
+    env_file:
+      - ./backend/.env
+    ports:
+      - "8100:8100"
+    volumes:
+      - ./backend:/app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: uv run --no-sync uvicorn app.main:app --host 0.0.0.0 --port 8100 --reload
+
+volumes:
+  trapeza_postgres_data:
+  trapeza_redis_data:
