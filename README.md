@@ -1,12 +1,12 @@
 # Trapeza — Multi-Tenant Payment Gateway, Double-Entry Ledger & Webhook Platform
 
-**Trapeza** *(from ancient Greek **trapeza** — τράπεζα, "the banker's table")* is a Stripe / Razorpay-inspired **multi-tenant B2B payment gateway, immutable double-entry ledger, and resilient webhook delivery platform** built for strict financial data integrity, database-enforced tenant isolation, and production observability.
+**Trapeza** *(from ancient Greek **trapeza** — τράπεζα, "the banker's table")* is a Stripe / Razorpay-inspired **multi-tenant B2B payment gateway, immutable double-entry ledger, and resilient webhook delivery platform** built for strict financial data integrity, database-enforced tenant isolation, real-time velocity risk controls, and production observability.
 
 > **Part of a 3-Project Classical Greek Backend Engineering Ecosystem**
 >
 > 1. **Logeon** *(The Stage — Event Ticketing)*: Flash-sale concurrency control, atomic Redis Lua seat holds, PostgreSQL `FOR UPDATE` row locking, ZSET virtual waiting rooms, and RabbitMQ/Celery PDF/QR fulfillment.
 > 2. **Dromikos** *(Built for Speed — Hyperlocal Delivery)*: Horizontally scalable WebSockets via Redis Pub/Sub behind NGINX, Redis Geospatial dispatch (`GEOADD` / `GEOSEARCH`), distributed Lua claim locks, Redpanda event bus, and live OSRM road-snapped MapLibre tracking.
-> 3. **Trapeza** *(The Banker's Table — Payment Gateway & Ledger)*: Non-superuser PostgreSQL Row-Level Security (RLS), immutable double-entry accounting in exact integer INR paise, strict idempotency, atomic Redis Lua per-merchant rate limiting, circuit-breaker acquiring bank simulator, HMAC-SHA256 transactional-outbox webhooks with DLQ/replay, real-time fraud velocity checks, and a shared `trapeza-python` SDK.
+> 3. **Trapeza** *(The Banker's Table — Payment Gateway & Ledger)*: Non-superuser PostgreSQL Row-Level Security (RLS), immutable double-entry accounting in exact integer INR paise, strict idempotency, atomic Redis Lua per-merchant rate limiting, circuit-breaker acquiring bank simulator, real-time Redis fraud velocity scoring, HMAC-SHA256 transactional-outbox webhooks with exponential backoff + DLQ + replay, automated ledger reconciliation, and an installable `trapeza-python` SDK.
 
 ---
 
@@ -25,19 +25,21 @@
            │  • Scoped HMAC-SHA256 API Keys (pk_/sk_, test/live)      │
            │  • Atomic Redis Lua Sliding-Window Rate Limiter          │
            │  • Strict Idempotency-Key Guard & Card Circuit Breaker   │
+           │  • Real-Time Redis Fraud & Velocity Engine (0-100 Score) │
            └───┬──────────────────────────┬───────────────────────┬───┘
                │                          │                       │
                ▼                          ▼                       ▼
         ┌─────────────────────┐  ┌──────────────────┐  ┌─────────────────────┐
         │   PostgreSQL 16     │  │     Redis 7      │  │   Trapeza Worker    │
-        │       (:5435)       │  │     (:6381)      │  │  (Milestone 3)      │
-        │ • Non-superuser RLS │  │ • Sliding Window │  │ • Transactional     │
+        │       (:5435)       │  │     (:6381)      │  │  (trapeza-worker)   │
+        │ • Non-superuser RLS │  │ • Sliding Window │  │ • SKIP LOCKED       │
         │   role (trapeza_app)│  │   Rate Limiter   │  │   Outbox Poller     │
-        │ • 12 RLS Tables     │  │ • Idempotency NX │  │ • HMAC-SHA256 Sign  │
-        │ • Deferred Zero-Sum │  │   In-Flight Lock │  │ • Exp Backoff + DLQ │
-        │   Ledger Trigger    │  │ • Circuit Breaker│  │ • Ledger Recon Job  │
-        │ • Append-Only Audit │  │ • Fraud Velocity │  └─────────────────────┘
-        └─────────────────────┘  └──────────────────┘
+        │ • 12 RLS Tables     │  │ • Idempotency NX │  │ • HMAC-SHA256 + ts  │
+        │ • Deferred Zero-Sum │  │   In-Flight Lock │  │   Webhook Signing   │
+        │   Ledger Trigger    │  │ • Circuit Breaker│  │ • Exp Backoff + DLQ │
+        │ • Append-Only Audit │  │ • Fraud Velocity │  │ • 1-Click Replay    │
+        │ • Outbox Tables     │  └──────────────────┘  │ • Global Recon Job  │
+        └─────────────────────┘                        └─────────────────────┘
 ```
 
 ---
@@ -49,9 +51,11 @@ Trapeza uses a dedicated local port block so it runs cleanly alongside **Logeon*
 | Layer | Technologies | Host Port |
 | :--- | :--- | :---: |
 | **Backend API** | Python 3.12, FastAPI (Async ASGI), Uvicorn, Pydantic v2, `uv` (`/opt/venv`), Ruff, Mypy (`strict = true`) | `8100` |
+| **Async Outbox & Recon Worker** | Dedicated Python async worker (`trapeza-worker`) with `SELECT ... FOR UPDATE SKIP LOCKED` & `structlog` | *(internal)* |
 | **Primary Database** | PostgreSQL 16 + `asyncpg`, SQLAlchemy 2.0 (Async), Alembic, Row-Level Security (RLS), Deferred Zero-Sum Trigger | `5435` |
-| **Cache, Rate Limits & Locks** | Redis 7 (`redis.asyncio`, AOF persistence, atomic Lua scripts, circuit breaker state) | `6381` |
-| **Security & Cryptography** | Argon2id (`argon2-cffi`), PyJWT rotating refresh tokens, keyed HMAC-SHA256 API keys & webhook signatures | — |
+| **Cache, Rate Limits & Fraud** | Redis 7 (`redis.asyncio`, AOF persistence, atomic Lua scripts, circuit breaker & velocity windows) | `6381` |
+| **Client SDK** | Installable `trapeza-python` async `httpx` SDK (`sdk/trapeza-python`) with idempotency & HMAC verification | — |
+| **Security & Cryptography** | Argon2id (`argon2-cffi`), PyJWT rotating refresh tokens, keyed HMAC-SHA256 API keys & timestamped webhooks | — |
 | **Frontend (Milestone 4)** | Next.js 16 (App Router), TypeScript, Tailwind CSS, TanStack Query, Zustand, Framer Motion, Recharts | `3005` |
 | **Observability (Milestone 5)** | OpenTelemetry, `structlog`, Prometheus (`:9090`), Grafana (`:3002`), Jaeger (`:16686`) | `9090` / `3002` / `16686` |
 
@@ -68,7 +72,9 @@ All monetary values are stored in **exact integer minor units (INR paise, `1 INR
 5. **Strict Idempotency Layer:** All mutating financial endpoints require an `Idempotency-Key` header. Requests are fingerprinted via canonical SHA-256, guarded by an atomic Redis `SET NX` in-flight lock with short wait-and-replay for concurrent retries, persisted atomically in `idempotency_records`, and rejected with `409 Conflict` on payload mismatch.
 6. **Per-Merchant Atomic Redis Lua Rate Limiter:** Exact sliding-window log rate limiting (`app/lua/rate_limit_sliding_window.lua`) enforces each tenant's `rate_limit_rpm` and emits `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, and `429 Too Many Requests` with `Retry-After`.
 7. **Circuit-Breaker Card Network Simulator:** Supports realistic test presets (`pm_card_visa` Success, `pm_card_insufficient_funds` Declined, `pm_card_3ds` 3DS Challenge `REQUIRES_ACTION`, `pm_card_timeout` Bank Timeout `502`) behind a Redis `CLOSED -> OPEN -> HALF_OPEN` circuit breaker that fails fast with `503 Service Unavailable` after 3 consecutive upstream bank timeouts.
-8. **Transactional Outbox Readiness:** Settled payments (`payment.succeeded`), declines (`payment.failed`), refunds (`refund.created`), and multi-party splits (`transfer.settled`) insert `webhook_events` rows inside the exact same PostgreSQL transaction as the ledger posting.
+8. **Real-Time Redis Fraud & Velocity Engine:** Atomic Lua sliding-window scoring (`app/lua/fraud_velocity.lua`) evaluates rapid IP attempts (1 min), IP failures (5 min), card fingerprint failures (5 min), and anomalous high-value INR spikes (₹50,000 `REVIEW`, ₹2,00,000 extreme) into `ALLOW`, `REVIEW`, or `BLOCK` (`score >= 70`) prior to card authorization.
+9. **Resilient Transactional Outbox Webhooks (HMAC + Backoff + DLQ + Replay):** Ledger commits write `webhook_events` inside the exact same ACID transaction. `trapeza-worker` polls due events with `SELECT ... FOR UPDATE SKIP LOCKED`, signs canonical JSON with **HMAC-SHA256 + Unix timestamp** (`X-Trapeza-Signature: t=<ts>,v1=<hex>`), retries non-2xx/timeouts with **exponential backoff + ±15% jitter**, records every HTTP attempt in `webhook_deliveries`, moves exhausted events to `DEAD_LETTERED` (DLQ), and supports 1-click manual replay.
+10. **Automated Global & Per-Merchant Reconciliation + `trapeza-python` SDK:** Periodic background sweeps and `GET /api/v1/ledger/reconciliation` verify zero-sum balances and zero orphan journal entries, while `sdk/trapeza-python` gives **Logeon** and **Dromikos** a typed async client with built-in idempotency keys and constant-time replay-safe HMAC webhook verification.
 
 ### Illustrative Multi-Party Split (Dromikos Order Settlement)
 
@@ -85,39 +91,30 @@ When a ₹1,000.00 Dromikos food order is captured (₹980.00 net to `2000_MERCH
 
 ---
 
-## Implemented API Surface (v0.2.0 — Milestones 1 & 2)
+## Implemented API Surface (v0.3.0 — Milestones 1, 2 & 3)
 
 | Domain | Method | Endpoint | Purpose |
 | :--- | :--- | :--- | :--- |
 | **Health** | `GET` | `/health` | Verifies PostgreSQL (`trapeza_app` role) and Redis connectivity |
-| **Auth & RBAC** | `POST` | `/api/v1/auth/register` | Registers a user and optionally bootstraps a merchant tenant + INR chart of accounts |
-| **Auth & RBAC** | `POST` | `/api/v1/auth/login` | Verifies Argon2id hash and issues JWT access + rotating refresh token pair |
-| **Auth & RBAC** | `POST` | `/api/v1/auth/refresh` | Single-use refresh-token rotation with full-session revocation on replay |
-| **Auth & RBAC** | `POST` | `/api/v1/auth/logout` | Revokes active refresh token `jti` |
+| **Auth & RBAC** | `POST` | `/api/v1/auth/{register,login,refresh,logout}` | Argon2id auth + single-use rotating JWT refresh tokens with replay revocation |
 | **Auth & RBAC** | `GET` | `/api/v1/auth/me` | Returns authenticated user profile and merchant memberships |
-| **Governance** | `GET` | `/api/v1/merchants/me` | Returns RLS-scoped merchant workspace & INR ledger accounts (`X-Merchant-Id`) |
-| **Governance** | `GET` | `/api/v1/merchants/team` | Lists merchant team members and roles (`OWNER`, `DEVELOPER`, `FINANCE`) |
-| **Governance** | `GET` | `/api/v1/merchants/audit-logs` | Lists RLS-scoped append-only security audit logs |
-| **API Keys** | `GET` / `POST` | `/api/v1/api-keys` | Lists or mints scoped API keys (`OWNER`/`DEVELOPER` only; raw key shown once) |
-| **API Keys** | `DELETE` | `/api/v1/api-keys/{id}` | Revokes an API key and writes an append-only audit event |
-| **API Keys** | `GET` | `/api/v1/api-keys/whoami` | Authenticates an `X-API-Key` / `Bearer sk_...` credential and returns bound tenant metadata |
-| **Payments** | `POST` / `GET` | `/api/v1/payment-intents` | Creates (idempotent, optional instant confirm) or lists RLS-scoped payment intents |
-| **Payments** | `GET` | `/api/v1/payment-intents/{id}` | Retrieves a single payment intent |
-| **Payments** | `POST` | `/api/v1/payment-intents/{id}/confirm` | Confirms payment (supports 3DS completion and publishable `checkout:confirm` scope) |
-| **Payments** | `POST` | `/api/v1/payment-intents/{id}/cancel` | Cancels an uncaptured payment intent |
-| **Simulator** | `GET` / `POST` | `/api/v1/payment-intents/simulator/circuit-breaker` | Inspects or resets (`/reset`) the Redis card-network circuit breaker |
-| **Refunds** | `POST` / `GET` | `/api/v1/refunds` | Issues partial/full idempotent refunds with row-locked over-refund guard, or lists refunds |
-| **Splits** | `POST` | `/api/v1/transfers` | Executes idempotent multi-party split settlements across merchant sub-ledgers |
+| **Governance** | `GET` | `/api/v1/merchants/{me,team,audit-logs}` | RLS-scoped workspace, team RBAC (`OWNER`/`DEVELOPER`/`FINANCE`), append-only audit logs |
+| **API Keys** | `GET` / `POST` / `DELETE` | `/api/v1/api-keys` | Lists, mints (raw key shown once), revokes scoped API keys, plus `GET /whoami` |
+| **Payments** | `POST` / `GET` | `/api/v1/payment-intents` | Idempotent creation (fraud-scored, optional confirm), retrieval, `/confirm`, `/cancel` |
+| **Simulator & Fraud** | `GET` / `POST` | `/api/v1/payment-intents/simulator/circuit-breaker` | Inspects/resets Redis circuit breaker plus `POST /payment-intents/fraud/reset` |
+| **Refunds** | `POST` / `GET` | `/api/v1/refunds` | Partial/full idempotent refunds with row-locked over-refund protection |
+| **Splits** | `POST` | `/api/v1/transfers` | Idempotent multi-party split settlements across merchant sub-ledgers |
 | **Ledger** | `GET` / `POST` | `/api/v1/ledger/accounts` | Lists accounts with live computed INR paise balances, or creates sub-entity accounts |
-| **Ledger** | `GET` | `/api/v1/ledger/journal-entries` | Lists immutable journal entries with full debit/credit legs for the Ledger Explorer |
-| **Ledger** | `GET` | `/api/v1/ledger/trial-balance` | Returns live merchant-wide `SUM(DEBIT)` vs `SUM(CREDIT)` reconciliation status |
+| **Ledger** | `GET` | `/api/v1/ledger/{journal-entries,trial-balance,reconciliation}` | Immutable journal leg explorer, live trial balance, and integrity reconciliation report |
+| **Webhooks** | `GET` / `POST` / `PATCH` / `DELETE` | `/api/v1/webhooks/endpoints` | Manages webhook targets, subscribed event filters, and `POST .../rotate-secret` |
+| **Webhooks** | `GET` / `POST` | `/api/v1/webhooks/events` | Lists outbox events + delivery attempt logs, plus `POST .../replay` (1-click DLQ replay) |
 
 ---
 
 ## Quick Start (Docker Compose)
 
 ```bash
-# 1. Start PostgreSQL 16 (:5435), Redis 7 (:6381), and FastAPI (:8100)
+# 1. Start PostgreSQL 16 (:5435), Redis 7 (:6381), FastAPI (:8100), and trapeza-worker
 docker compose up --build -d
 
 # 2. Apply Alembic migrations (15 tables, non-superuser RLS policies, immutability, zero-sum trigger)
@@ -126,9 +123,9 @@ docker compose exec backend uv run --no-sync alembic upgrade head
 # 3. Seed demo tenants (Logeon Live Events & Dromikos Logistics)
 docker compose exec backend uv run --no-sync python -m app.scripts.seed
 
-# 4. Run static checks and automated pytest verification suite
-docker compose exec backend uv run --no-sync ruff check app tests
-docker compose exec backend uv run --no-sync mypy app tests
+# 4. Run static checks and full automated pytest suite (15 tests across M1, M2 & M3)
+docker compose exec backend uv run --no-sync ruff check app tests /sdk/trapeza-python/trapeza_sdk
+docker compose exec backend uv run --no-sync mypy app tests /sdk/trapeza-python/trapeza_sdk
 docker compose exec backend uv run --no-sync pytest -v
 ```
 
@@ -142,7 +139,7 @@ docker compose exec backend uv run --no-sync pytest -v
 
 ---
 
-## Verified Milestone 1 & 2 Quality Gates (December 24, 2026)
+## Verified Quality Gates (December 24, 2026)
 
 | Check | Coverage & Verified Result | Verdict |
 | :--- | :--- | :---: |
@@ -150,14 +147,15 @@ docker compose exec backend uv run --no-sync pytest -v
 | **Deferred Zero-Sum Trigger** | `trg_enforce_journal_zero_sum` commits balanced multi-leg splits and aborts unbalanced entries at `COMMIT` | **PASS** |
 | **Milestone 1 `pytest` Suite** | **5/5 passed** (health role, JWT replay revocation, RLS cross-tenant isolation, RBAC/API keys/audit immutability, zero-sum trigger) | **PASS** |
 | **Milestone 2 `pytest` Suite** | **6/6 passed** (5-way concurrent idempotency storm + `409` mismatch, card decline & 3DS completion, partial refund + over-refund guard, Dromikos ₹1,000 -> ₹980 split + trial balance + outbox check, 5-RPM Lua rate limiter `429`, circuit breaker `502 -> 503 -> reset`) | **PASS** |
-| **Ruff & Mypy Strict** | `All checks passed!` · `Success: no issues found` (`strict = true`) | **PASS** |
+| **Milestone 3 `pytest` Suite** | **4/4 passed** (live cross-container `trapeza-worker` HMAC delivery + `trapeza-python` verification & tamper/replay rejection, exponential backoff -> DLQ -> 1-click replay recovery, Redis fraud velocity `BLOCK` + ₹60,000 `REVIEW`, global & per-merchant ledger reconciliation) | **PASS** |
+| **Ruff & Mypy Strict** | `All checks passed!` · `Success: no issues found in 49 source files` (`strict = true`) | **PASS** |
 
 ---
 
 ## Milestone Roadmap
 
-- [x] **Milestone 1: Foundation, Multi-Tenant RLS, Auth/RBAC & Ledger Schema** — Conflict-free Docker stack (`:5435` / `:6381` / `:8100`), 15-table PostgreSQL 16 schema, non-superuser `trapeza_app` RLS across 12 tables, append-only ledger/audit grants, deferred zero-sum trigger, Argon2id/JWT rotation, scoped API keys, Logeon + Dromikos seed script, and 5/5 `pytest` + Ruff + Mypy strict pass.
-- [x] **Milestone 2: Double-Entry Ledger Engine, Idempotency Layer, Rate Limiter & Card Simulator** — Deterministic ascending row locks, exact INR paise accounting with 2.00% platform fee split, canonical SHA-256 `Idempotency-Key` guard with Redis `SET NX` in-flight lock, atomic Redis Lua per-merchant rate limiter, circuit-breaker card simulator, PaymentIntents, Refunds, Multi-Party Split Settlements, Ledger Explorer APIs, and 11/11 `pytest` + Ruff + Mypy strict pass.
-- [ ] **Milestone 3: Transactional Outbox Webhooks, Fraud Velocity, Reconciliation & `trapeza-python` SDK** — Dedicated `trapeza-worker` (`SELECT ... FOR UPDATE SKIP LOCKED`), HMAC-SHA256 + timestamp signing, exponential backoff + jitter, DLQ & 1-click manual replay, Redis Lua fraud velocity scoring (`ALLOW` / `REVIEW` / `BLOCK`), automated global ledger reconciliation job, and installable `trapeza-python` SDK for Logeon & Dromikos.
-- [ ] **Milestone 4: Fintech Frontend (Next.js 16)** — Merchant Developer Dashboard (live INR volume charts, transactions, API keys, test/live toggle), Double-Entry Ledger Explorer, Interactive Webhook Inspector with 1-click Replay, and Hosted Checkout with test card presets.
+- [x] **Milestone 1: Foundation, Multi-Tenant RLS, Auth/RBAC & Ledger Schema**
+- [x] **Milestone 2: Double-Entry Ledger Engine, Idempotency Layer, Rate Limiter & Card Simulator**
+- [x] **Milestone 3: Transactional Outbox Webhooks, Fraud Velocity, Reconciliation & `trapeza-python` SDK**
+- [ ] **Milestone 4: Fintech Frontend (Next.js 16 on `:3005`)** — Merchant Developer Dashboard (live INR volume charts, transactions, API keys, test/live toggle), Double-Entry Ledger Explorer, Interactive Webhook Inspector with 1-click Replay, and Hosted Checkout with test card presets.
 - [ ] **Milestone 5: Production Observability, Load Benchmarks & Ecosystem Proof** — OpenTelemetry + Prometheus + Grafana + Jaeger, Locust concurrency/idempotency/rate-limit stress tests, GitHub Actions CI, and end-to-end Logeon/Dromikos integration proof.
