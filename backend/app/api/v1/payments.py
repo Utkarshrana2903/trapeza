@@ -19,6 +19,7 @@ from app.schemas.payments import (
     PaymentIntentResponse,
 )
 from app.services.card_simulator import get_circuit_breaker_status, reset_circuit_breaker
+from app.services.fraud_service import reset_fraud_signals
 from app.services.idempotency_service import begin_idempotent_request, release_idempotency_lock
 from app.services.payment_service import (
     cancel_payment_intent,
@@ -27,6 +28,13 @@ from app.services.payment_service import (
 )
 
 router = APIRouter(prefix="/payment-intents", tags=["Payments & Card Simulator"])
+
+
+def _extract_client_ip(request: Request) -> str | None:
+    forwarded = request.headers.get("X-Forwarded-For")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else None
 
 
 @router.get("/simulator/circuit-breaker", response_model=CircuitBreakerResponse)
@@ -69,6 +77,25 @@ async def reset_simulator_circuit_breaker(
         failure_threshold=cb.failure_threshold,
         open_until_epoch=cb.open_until_epoch,
     )
+
+
+@router.post("/fraud/reset")
+async def reset_merchant_fraud_signals(
+    principal: Annotated[
+        PrincipalContext,
+        Depends(
+            require_principal(
+                required_scopes=("payments:write",),
+                allowed_roles=(TeamRole.OWNER, TeamRole.DEVELOPER),
+                secret_key_only=True,
+                enforce_rate_limit=False,
+            )
+        ),
+    ],
+    redis: Annotated[Redis, Depends(get_redis)],
+) -> dict[str, int]:
+    cleared = await reset_fraud_signals(redis, merchant_id=principal.merchant_id)
+    return {"cleared_keys": cleared}
 
 
 @router.post(
@@ -119,7 +146,7 @@ async def create_payment_intent_endpoint(
             payload=payload,
             guard=guard,
             request_path=request.url.path,
-            ip_address=request.client.host if request.client else None,
+            ip_address=_extract_client_ip(request),
         )
         response.headers["X-Idempotency-Replayed"] = "false"
         return result
@@ -215,7 +242,7 @@ async def confirm_payment_intent_endpoint(
             payload=payload,
             guard=guard,
             request_path=request.url.path,
-            ip_address=request.client.host if request.client else None,
+            ip_address=_extract_client_ip(request),
         )
         response.headers["X-Idempotency-Replayed"] = "false"
         return result
@@ -269,7 +296,7 @@ async def cancel_payment_intent_endpoint(
             payment_intent_id=payment_intent_id,
             guard=guard,
             request_path=request.url.path,
-            ip_address=request.client.host if request.client else None,
+            ip_address=_extract_client_ip(request),
         )
         response.headers["X-Idempotency-Replayed"] = "false"
         return result

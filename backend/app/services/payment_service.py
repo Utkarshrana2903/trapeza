@@ -18,6 +18,7 @@ from app.models.entities import (
     WebhookEvent,
 )
 from app.models.enums import (
+    FraudDecision,
     JournalReferenceType,
     LedgerDirection,
     PaymentIntentStatus,
@@ -37,6 +38,10 @@ from app.schemas.payments import (
 )
 from app.services.audit_service import record_audit_log
 from app.services.card_simulator import CardOutcome, authorize_with_card_network
+from app.services.fraud_service import (
+    evaluate_payment_risk,
+    record_failed_payment_signal,
+)
 from app.services.idempotency_service import (
     IdempotencyGuardResult,
     attach_completed_idempotency_record,
@@ -139,7 +144,46 @@ async def _authorize_and_post_payment(
     payment_method: str,
     three_ds_authenticated: bool,
     ledger_idem_key: str,
+    ip_address: str | None,
 ) -> None:
+    # 1. Real-time Redis fraud & velocity check prior to card network call
+    risk = await evaluate_payment_risk(
+        redis,
+        merchant_id=principal.merchant_id,
+        amount_minor=pi.amount_minor,
+        payment_method=payment_method,
+        ip_address=ip_address,
+    )
+    pi.fraud_score = risk.score
+    pi.fraud_decision = risk.decision
+    if risk.reasons:
+        pi.extra_metadata = {**pi.extra_metadata, "fraud_reasons": list(risk.reasons)}
+
+    if risk.decision == FraudDecision.BLOCK:
+        pi.status = PaymentIntentStatus.FAILED
+        pi.failure_code = "fraud_blocked"
+        pi.failure_message = (
+            f"Blocked by real-time velocity engine "
+            f"(score={risk.score}, signals={', '.join(risk.reasons)})"
+        )
+        _enqueue_outbox_event(
+            db,
+            principal=principal,
+            event_type="payment.failed",
+            data={
+                "payment_intent_id": str(pi.id),
+                "external_ref": pi.external_ref,
+                "amount_minor": pi.amount_minor,
+                "currency": pi.currency,
+                "failure_code": pi.failure_code,
+                "failure_message": pi.failure_message,
+                "fraud_score": pi.fraud_score,
+                "fraud_decision": pi.fraud_decision.value,
+            },
+        )
+        return
+
+    # 2. Authorize against circuit-breaker card simulator
     auth = await authorize_with_card_network(
         redis,
         payment_method=payment_method,
@@ -155,6 +199,12 @@ async def _authorize_and_post_payment(
         return
 
     if auth.outcome == CardOutcome.DECLINED:
+        await record_failed_payment_signal(
+            redis,
+            merchant_id=principal.merchant_id,
+            payment_method=payment_method,
+            ip_address=ip_address,
+        )
         pi.status = PaymentIntentStatus.FAILED
         pi.failure_code = auth.failure_code
         pi.failure_message = auth.failure_message
@@ -169,11 +219,13 @@ async def _authorize_and_post_payment(
                 "currency": pi.currency,
                 "failure_code": pi.failure_code,
                 "failure_message": pi.failure_message,
+                "fraud_score": pi.fraud_score,
+                "fraud_decision": pi.fraud_decision.value,
             },
         )
         return
 
-    # SUCCEEDED -> Post balanced double-entry journal entry (Clearing -> Merchant + Fee)
+    # 3. SUCCEEDED -> Post balanced double-entry journal entry (Clearing -> Merchant + Fee)
     accounts = await get_accounts_by_codes(
         db,
         codes=["1000_CARD_CLEARING", "2000_MERCHANT_PAYABLE", "4000_PLATFORM_FEES"],
@@ -233,6 +285,8 @@ async def _authorize_and_post_payment(
             "net_merchant_minor": merchant_net_minor,
             "currency": pi.currency,
             "journal_entry_id": str(je.id),
+            "fraud_score": pi.fraud_score,
+            "fraud_decision": pi.fraud_decision.value,
         },
     )
 
@@ -270,6 +324,7 @@ async def create_payment_intent(
             payment_method=payload.payment_method or "pm_card_visa",
             three_ds_authenticated=payload.three_ds_authenticated,
             ledger_idem_key=f"pi-capture:{pi.id}",
+            ip_address=ip_address,
         )
 
     record_audit_log(
@@ -285,6 +340,7 @@ async def create_payment_intent(
             "amount_minor": pi.amount_minor,
             "currency": pi.currency,
             "status": pi.status.value,
+            "fraud_decision": pi.fraud_decision.value,
             "external_ref": pi.external_ref,
         },
     )
@@ -345,6 +401,7 @@ async def confirm_payment_intent(
         payment_method=payload.payment_method,
         three_ds_authenticated=payload.three_ds_authenticated,
         ledger_idem_key=f"pi-capture:{pi.id}",
+        ip_address=ip_address,
     )
 
     record_audit_log(
@@ -356,7 +413,11 @@ async def confirm_payment_intent(
         resource_type="payment_intent",
         resource_id=str(pi.id),
         ip_address=ip_address,
-        details={"status": pi.status.value, "failure_code": pi.failure_code},
+        details={
+            "status": pi.status.value,
+            "failure_code": pi.failure_code,
+            "fraud_decision": pi.fraud_decision.value,
+        },
     )
 
     await db.flush()
@@ -443,7 +504,6 @@ async def create_refund(
     request_path: str,
     ip_address: str | None,
 ) -> RefundResponse:
-    # Lock PaymentIntent row to prevent concurrent over-refund races
     pi_res = await db.execute(
         select(PaymentIntent).where(PaymentIntent.id == payload.payment_intent_id).with_for_update()
     )
@@ -593,7 +653,6 @@ async def create_split_transfer(
     source_acc = accounts[payload.source_account_code]
     total_split = sum(item.amount_minor for item in payload.allocations)
 
-    # Lock source account and verify sufficient settled balance when enabled
     if payload.enforce_source_balance:
         await db.execute(
             select(LedgerAccount.id).where(LedgerAccount.id == source_acc.id).with_for_update()
