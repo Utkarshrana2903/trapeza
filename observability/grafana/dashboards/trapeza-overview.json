@@ -1,0 +1,105 @@
+{
+  "id": null,
+  "uid": "trapeza-clearinghouse-v1",
+  "title": "Trapeza Clearinghouse Overview",
+  "tags": ["trapeza", "payments", "ledger"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "5s",
+  "time": { "from": "now-15m", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "API Request Throughput (RPS by Status)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "trapeza-prometheus" },
+      "targets": [
+        {
+          "expr": "sum by (status_code) (rate(trapeza_http_requests_total[1m]))",
+          "legendFormat": "HTTP {{status_code}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "API Latency Percentiles (p50 / p95 / p99)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "datasource": { "type": "prometheus", "uid": "trapeza-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "s" } },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.50, sum(rate(trapeza_http_request_duration_seconds_bucket[5m])) by (le))",
+          "legendFormat": "p50"
+        },
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(trapeza_http_request_duration_seconds_bucket[5m])) by (le))",
+          "legendFormat": "p95"
+        },
+        {
+          "expr": "histogram_quantile(0.99, sum(rate(trapeza_http_request_duration_seconds_bucket[5m])) by (le))",
+          "legendFormat": "p99"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "bargauge",
+      "title": "Payment Intents by Status & Fraud Verdict",
+      "gridPos": { "h": 8, "w": 8, "x": 0, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "trapeza-prometheus" },
+      "targets": [
+        {
+          "expr": "sum by (status, fraud_decision) (trapeza_payments_total)",
+          "legendFormat": "{{status}} · {{fraud_decision}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Posted Double-Entry Ledger Volume (INR)",
+      "gridPos": { "h": 8, "w": 8, "x": 8, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "trapeza-prometheus" },
+      "fieldConfig": { "defaults": { "unit": "currencyINR" } },
+      "targets": [
+        {
+          "expr": "sum by (reference_type) (trapeza_ledger_volume_minor_total) / 100",
+          "legendFormat": "{{reference_type}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Bank Circuit Breaker State (0=CLOSED, 2=OPEN)",
+      "gridPos": { "h": 8, "w": 8, "x": 16, "y": 8 },
+      "datasource": { "type": "prometheus", "uid": "trapeza-prometheus" },
+      "targets": [
+        {
+          "expr": "trapeza_circuit_breaker_state",
+          "legendFormat": "Breaker State"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Idempotency Cache Replays & Webhook Outcomes",
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 16 },
+      "datasource": { "type": "prometheus", "uid": "trapeza-prometheus" },
+      "targets": [
+        {
+          "expr": "sum by (route) (rate(trapeza_idempotency_replays_total[1m]))",
+          "legendFormat": "Idempotency Replay {{route}}"
+        },
+        {
+          "expr": "sum by (outcome) (rate(trapeza_webhook_deliveries_total[1m]))",
+          "legendFormat": "Webhook {{outcome}}"
+        }
+      ]
+    }
+  ]
+}
