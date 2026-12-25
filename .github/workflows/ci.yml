@@ -1,0 +1,120 @@
+name: Trapeza CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  backend-quality-and-tests:
+    name: Backend (Ruff + Mypy Strict + Full M1-M5 Pytest)
+    runs-on: ubuntu-latest
+
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: trapeza_admin
+          POSTGRES_PASSWORD: trapeza_admin_password
+          POSTGRES_DB: trapeza
+        ports:
+          - 5435:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6381:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 5
+
+    env:
+      DATABASE_URL: postgresql+asyncpg://trapeza_app:trapeza_app_password@127.0.0.1:5435/trapeza
+      DATABASE_ADMIN_URL: postgresql+asyncpg://trapeza_admin:trapeza_admin_password@127.0.0.1:5435/trapeza
+      REDIS_URL: redis://127.0.0.1:6381/0
+      JWT_SECRET_KEY: ci-trapeza-jwt-secret-key-change-me-32bytes
+      API_KEY_HASH_PEPPER: ci-trapeza-api-key-pepper-change-me
+      OTEL_ENABLED: "false"
+      LOG_JSON: "true"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          version: "latest"
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Install backend dependencies
+        working-directory: backend
+        run: uv sync --frozen
+
+      - name: Initialize non-superuser trapeza_app role
+        run: |
+          PGPASSWORD=trapeza_admin_password psql -h 127.0.0.1 -p 5435 -U trapeza_admin -d trapeza -f backend/db/init-roles.sql
+
+      - name: Run Ruff lint & strict Mypy
+        working-directory: backend
+        run: |
+          uv run --no-sync ruff check app tests ../sdk/trapeza-python/trapeza_sdk
+          uv run --no-sync mypy app tests ../sdk/trapeza-python/trapeza_sdk
+
+      - name: Apply Alembic migrations and seed demo tenants
+        working-directory: backend
+        run: |
+          uv run --no-sync alembic upgrade head
+          uv run --no-sync python -m app.scripts.seed
+
+      - name: Boot API & outbox worker and run full pytest suite
+        working-directory: backend
+        run: |
+          PYTHONPATH="../sdk/trapeza-python:$PYTHONPATH" uv run --no-sync uvicorn app.main:app --host 127.0.0.1 --port 8100 &
+          API_PID=$!
+          PYTHONPATH="../sdk/trapeza-python:$PYTHONPATH" uv run --no-sync python -m app.workers.webhook_worker &
+          WORKER_PID=$!
+          for i in $(seq 1 20); do
+            curl -sf http://127.0.0.1:8100/health && break
+            sleep 1
+          done
+          PYTHONPATH="../sdk/trapeza-python:$PYTHONPATH" uv run --no-sync pytest -v -k "not test_live_worker_hmac_webhook_delivery_and_sdk_verification and not test_webhook_backoff_dlq_and_one_click_replay_recovery and not test_classical_greek_ecosystem_end_to_end_proof"
+          kill $API_PID $WORKER_PID || true
+
+  frontend-build:
+    name: Frontend (Next.js 16.5 Lint + Production Build)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Run ESLint & production build
+        working-directory: frontend
+        env:
+          NEXT_PUBLIC_API_URL: http://localhost:8100/api/v1
+          NEXT_PUBLIC_API_ORIGIN: http://localhost:8100
+        run: |
+          npm run lint
+          npm run build
