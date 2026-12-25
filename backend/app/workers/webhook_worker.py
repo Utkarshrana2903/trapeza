@@ -1,0 +1,94 @@
+import asyncio
+import signal
+import time
+
+import httpx
+import structlog
+
+from app.core.config import settings
+from app.core.database import AdminSessionLocal, admin_engine
+from app.services.reconciliation_service import run_ledger_reconciliation
+from app.services.webhook_service import process_outbox_batch
+
+log = structlog.get_logger("trapeza.worker")
+
+
+async def run_worker_loop() -> None:
+    stop_event = asyncio.Event()
+
+    def _request_stop() -> None:
+        stop_event.set()
+
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, _request_stop)
+        except NotImplementedError:
+            pass
+
+    log.info(
+        "trapeza_worker_started",
+        poll_interval_seconds=settings.webhook_poll_interval_seconds,
+        retry_base_seconds=settings.webhook_retry_base_seconds,
+        reconciliation_interval_seconds=settings.reconciliation_interval_seconds,
+    )
+
+    last_recon_at = 0.0
+
+    async with httpx.AsyncClient() as http_client:
+        while not stop_event.is_set():
+            try:
+                async with AdminSessionLocal() as db:
+                    summary = await process_outbox_batch(
+                        db,
+                        http_client=http_client,
+                        batch_size=25,
+                        retry_base_seconds=settings.webhook_retry_base_seconds,
+                    )
+                    if summary.picked > 0:
+                        log.info(
+                            "webhook_outbox_batch_processed",
+                            picked=summary.picked,
+                            delivered=summary.delivered,
+                            retrying=summary.retrying,
+                            dead_lettered=summary.dead_lettered,
+                        )
+
+                now_mono = time.monotonic()
+                if (now_mono - last_recon_at) >= settings.reconciliation_interval_seconds:
+                    async with AdminSessionLocal() as db:
+                        report = await run_ledger_reconciliation(
+                            db, currency=settings.default_currency
+                        )
+                        log.info(
+                            "ledger_reconciliation_completed",
+                            currency=report.currency,
+                            is_balanced=report.is_balanced,
+                            total_debits_minor=report.total_debits_minor,
+                            total_credits_minor=report.total_credits_minor,
+                            unbalanced_entries=report.unbalanced_journal_entries,
+                            orphan_entries=report.orphan_journal_entries,
+                            merchant_count=report.merchant_count,
+                        )
+                    last_recon_at = now_mono
+            except Exception as exc:
+                log.exception("trapeza_worker_iteration_error", error=str(exc))
+
+            try:
+                await asyncio.wait_for(
+                    stop_event.wait(),
+                    timeout=settings.webhook_poll_interval_seconds,
+                )
+            except TimeoutError:
+                pass
+
+    await admin_engine.dispose()
+    log.info("trapeza_worker_stopped")
+
+
+def main() -> None:
+    asyncio.run(run_worker_loop())
+
+
+if __name__ == "__main__":
+    main()

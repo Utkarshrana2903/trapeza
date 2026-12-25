@@ -42,12 +42,31 @@ services:
       - "8100:8100"
     volumes:
       - ./backend:/app
+      - ./sdk:/sdk:ro
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
     command: uv run --no-sync uvicorn app.main:app --host 0.0.0.0 --port 8100 --reload
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: trapeza-worker
+    env_file:
+      - ./backend/.env
+    volumes:
+      - ./backend:/app
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: uv run --no-sync python -m app.workers.webhook_worker
 
 volumes:
   trapeza_postgres_data:
