@@ -14,6 +14,7 @@ from app.api.v1.merchants import router as merchants_router
 from app.api.v1.payments import router as payments_router
 from app.api.v1.refunds import router as refunds_router
 from app.api.v1.transfers import router as transfers_router
+from app.api.v1.webhooks import router as webhooks_router
 from app.core.config import settings
 from app.core.database import admin_engine, engine, get_db
 from app.core.redis import redis_client
@@ -29,7 +30,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title=f"{settings.app_name} API",
-    version="0.2.0",
+    version="0.3.0",
     description="Multi-Tenant Payment Gateway, Immutable Double-Entry Ledger & Webhook Platform",
     lifespan=lifespan,
 )
@@ -60,6 +61,7 @@ app.include_router(payments_router, prefix="/api/v1")
 app.include_router(refunds_router, prefix="/api/v1")
 app.include_router(transfers_router, prefix="/api/v1")
 app.include_router(ledger_router, prefix="/api/v1")
+app.include_router(webhooks_router, prefix="/api/v1")
 
 
 @app.get("/health", tags=["Health"])
@@ -70,7 +72,7 @@ async def health_check(db: Annotated[AsyncSession, Depends(get_db)]) -> dict[str
     return {
         "status": "ok",
         "service": settings.app_name,
-        "version": "0.2.0",
+        "version": "0.3.0",
         "postgres": "connected",
         "db_role": db_user,
         "redis": "connected" if pong else "error",

@@ -19,6 +19,9 @@ class Settings(BaseSettings):
 
     api_key_hash_pepper: str
     webhook_signing_tolerance_seconds: int = 300
+    webhook_poll_interval_seconds: float = 1.0
+    webhook_retry_base_seconds: float = 1.5
+    reconciliation_interval_seconds: float = 60.0
 
 
 settings = Settings()

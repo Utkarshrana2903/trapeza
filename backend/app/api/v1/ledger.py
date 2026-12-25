@@ -15,8 +15,10 @@ from app.schemas.payments import (
     LedgerLineDetailResponse,
     TrialBalanceResponse,
 )
+from app.schemas.webhooks import ReconciliationReportResponse
 from app.services.audit_service import record_audit_log
 from app.services.ledger_service import compute_trial_balance, list_account_balances
+from app.services.reconciliation_service import run_ledger_reconciliation
 
 router = APIRouter(prefix="/ledger", tags=["Double-Entry Ledger"])
 
@@ -208,4 +210,20 @@ async def get_trial_balance(
         is_balanced=snap.is_balanced,
         journal_entry_count=snap.journal_entry_count,
         ledger_line_count=snap.ledger_line_count,
+    )
+
+
+@router.get("/reconciliation", response_model=ReconciliationReportResponse)
+async def get_ledger_reconciliation(
+    principal: Annotated[
+        PrincipalContext,
+        Depends(require_principal(required_scopes=("ledger:read",))),
+    ],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    currency: Annotated[str, Query(min_length=3, max_length=3)] = "INR",
+) -> ReconciliationReportResponse:
+    return await run_ledger_reconciliation(
+        db,
+        currency=currency.upper(),
+        merchant_id=principal.merchant_id,
     )
