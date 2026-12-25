@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.deps import PrincipalContext, require_principal
+from app.core.metrics import set_circuit_breaker_metric
 from app.core.redis import get_redis
 from app.models.entities import PaymentIntent
 from app.models.enums import MerchantMode, PaymentIntentStatus, TeamRole
@@ -46,6 +47,7 @@ async def inspect_circuit_breaker(
     redis: Annotated[Redis, Depends(get_redis)],
 ) -> CircuitBreakerResponse:
     cb = await get_circuit_breaker_status(redis)
+    set_circuit_breaker_metric(cb.state.value)
     return CircuitBreakerResponse(
         state=cb.state.value,
         failure_count=cb.failure_count,
@@ -71,6 +73,7 @@ async def reset_simulator_circuit_breaker(
 ) -> CircuitBreakerResponse:
     await reset_circuit_breaker(redis)
     cb = await get_circuit_breaker_status(redis)
+    set_circuit_breaker_metric(cb.state.value)
     return CircuitBreakerResponse(
         state=cb.state.value,
         failure_count=cb.failure_count,

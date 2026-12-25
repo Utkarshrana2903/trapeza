@@ -8,6 +8,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.metrics import record_webhook_delivery_metric
 from app.core.security import sign_webhook_payload
 from app.models.entities import WebhookDelivery, WebhookEndpoint, WebhookEvent
 from app.models.enums import WebhookEventStatus
@@ -71,6 +72,7 @@ async def dispatch_single_event(
         event.status = WebhookEventStatus.DELIVERED
         event.next_retry_at = None
         event.last_error = None
+        record_webhook_delivery_metric("delivered")
         return WebhookEventStatus.DELIVERED
 
     raw_body = json.dumps(event.payload, separators=(",", ":"), sort_keys=True, default=str).encode(
@@ -145,17 +147,20 @@ async def dispatch_single_event(
         event.status = WebhookEventStatus.DELIVERED
         event.next_retry_at = None
         event.last_error = None
+        record_webhook_delivery_metric("delivered")
         return WebhookEventStatus.DELIVERED
 
     event.last_error = "; ".join(errors)[:1000]
     if event.attempt_count >= event.max_attempts:
         event.status = WebhookEventStatus.DEAD_LETTERED
         event.next_retry_at = None
+        record_webhook_delivery_metric("dead_lettered")
         return WebhookEventStatus.DEAD_LETTERED
 
     delay = compute_backoff_seconds(next_attempt, base_seconds=retry_base_seconds)
     event.status = WebhookEventStatus.PENDING
     event.next_retry_at = datetime.now(UTC) + timedelta(seconds=delay)
+    record_webhook_delivery_metric("retrying")
     return WebhookEventStatus.PENDING
 
 

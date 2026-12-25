@@ -9,6 +9,11 @@ from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.deps import PrincipalContext
+from app.core.metrics import (
+    record_ledger_volume,
+    record_payment_metric,
+    set_circuit_breaker_metric,
+)
 from app.models.entities import (
     JournalEntry,
     LedgerAccount,
@@ -160,6 +165,9 @@ async def _authorize_and_post_payment(
         pi.extra_metadata = {**pi.extra_metadata, "fraud_reasons": list(risk.reasons)}
 
     if risk.decision == FraudDecision.BLOCK:
+        record_payment_metric(
+            status=PaymentIntentStatus.FAILED.value, fraud_decision=risk.decision.value
+        )
         pi.status = PaymentIntentStatus.FAILED
         pi.failure_code = "fraud_blocked"
         pi.failure_message = (
@@ -184,16 +192,23 @@ async def _authorize_and_post_payment(
         return
 
     # 2. Authorize against circuit-breaker card simulator
-    auth = await authorize_with_card_network(
-        redis,
-        payment_method=payment_method,
-        amount_minor=pi.amount_minor,
-        three_ds_authenticated=three_ds_authenticated,
-    )
+    try:
+        auth = await authorize_with_card_network(
+            redis,
+            payment_method=payment_method,
+            amount_minor=pi.amount_minor,
+            three_ds_authenticated=three_ds_authenticated,
+        )
+        set_circuit_breaker_metric("CLOSED")
+    except HTTPException as exc:
+        if exc.status_code == status.HTTP_503_SERVICE_UNAVAILABLE:
+            set_circuit_breaker_metric("OPEN")
+        raise
     pi.payment_method_hint = f"card_****_{auth.card_last4}"
 
     if auth.outcome == CardOutcome.REQUIRES_ACTION:
         pi.status = PaymentIntentStatus.REQUIRES_ACTION
+        record_payment_metric(status=pi.status.value, fraud_decision=pi.fraud_decision.value)
         pi.failure_code = auth.failure_code
         pi.failure_message = auth.failure_message
         return
@@ -207,6 +222,7 @@ async def _authorize_and_post_payment(
         )
         pi.status = PaymentIntentStatus.FAILED
         pi.failure_code = auth.failure_code
+        record_payment_metric(status=pi.status.value, fraud_decision=pi.fraud_decision.value)
         pi.failure_message = auth.failure_message
         _enqueue_outbox_event(
             db,
@@ -269,6 +285,12 @@ async def _authorize_and_post_payment(
 
     pi.status = PaymentIntentStatus.SUCCEEDED
     pi.failure_code = None
+    record_payment_metric(status=pi.status.value, fraud_decision=pi.fraud_decision.value)
+    record_ledger_volume(
+        reference_type=JournalReferenceType.PAYMENT.value,
+        currency=pi.currency,
+        amount_minor=pi.amount_minor,
+    )
     pi.failure_message = None
     pi.journal_entry_id = je.id
 
@@ -583,6 +605,11 @@ async def create_refund(
         mode=principal.mode,
     )
     refund.journal_entry_id = je.id
+    record_ledger_volume(
+        reference_type=JournalReferenceType.REFUND.value,
+        currency=pi.currency,
+        amount_minor=refund_amount,
+    )
 
     _enqueue_outbox_event(
         db,
@@ -723,6 +750,11 @@ async def create_split_transfer(
     )
 
     detail = await _load_journal_detail(db, je.id)
+    record_ledger_volume(
+        reference_type=JournalReferenceType.SPLIT_TRANSFER.value,
+        currency=currency,
+        amount_minor=total_split,
+    )
 
     _enqueue_outbox_event(
         db,

@@ -23,5 +23,9 @@ class Settings(BaseSettings):
     webhook_retry_base_seconds: float = 1.5
     reconciliation_interval_seconds: float = 60.0
 
+    otel_enabled: bool = True
+    otel_exporter_otlp_endpoint: str = "http://jaeger:4318/v1/traces"
+    log_json: bool = True
+
 
 settings = Settings()
